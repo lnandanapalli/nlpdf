@@ -2,9 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches-ignore: [ main ]   # main is tested inside release.yml
   pull_request:
     branches: [ main ]
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read

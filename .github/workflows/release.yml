@@ -1,0 +1,134 @@
+name: Publish images and deploy
+
+# On every push to main: run the full CI, publish both images to GHCR
+# (ghcr.io/<owner>/<repo>/api and /web, tagged sha-<7 chars> and latest),
+# then deploy those exact tags to Azure App Service.
+#
+# The deploy job signs in to Azure with OIDC (no stored passwords), runs in
+# the "production" environment (add required reviewers there to approve each
+# deploy), and is skipped when AZURE_CLIENT_ID is not set, so forks only
+# publish.
+#
+# Repository variables:
+#   VITE_API_BASE_URL, VITE_TURNSTILE_SITE_KEY  (compiled into the frontend)
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#   AZURE_API_WEBAPP_NAME, AZURE_WEB_WEBAPP_NAME
+#
+# Database migrations are not run here: apply them (alembic upgrade head)
+# before approving a deploy that includes a new one.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: checks
+    name: Publish ${{ matrix.app }} image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - app: api
+            context: .
+          - app: web
+            context: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the frontend build variables
+        if: matrix.app == 'web'
+        env:
+          API_URL: ${{ vars.VITE_API_BASE_URL }}
+          SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+        run: |
+          missing=""
+          [ -n "$API_URL" ] || missing="$missing VITE_API_BASE_URL"
+          [ -n "$SITE_KEY" ] || missing="$missing VITE_TURNSTILE_SITE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Set these repository variables (Settings > Secrets and variables > Actions > Variables):$missing"
+            exit 1
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.app }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VITE_API_BASE_URL=${{ vars.VITE_API_BASE_URL }}
+            VITE_TURNSTILE_SITE_KEY=${{ vars.VITE_TURNSTILE_SITE_KEY }}
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+
+  deploy:
+    needs: publish
+    if: ${{ vars.AZURE_CLIENT_ID != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.web.outputs.webapp-url }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - id: ref
+        run: |
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "api=$base/api:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "web=$base/web:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # API first, so the frontend never calls an API older than itself.
+      - name: Deploy the API
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_API_WEBAPP_NAME }}
+          images: ${{ steps.ref.outputs.api }}
+
+      - id: web
+        name: Deploy the frontend
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEB_WEBAPP_NAME }}
+          images: ${{ steps.ref.outputs.web }}
