@@ -118,7 +118,22 @@ Log stream, App Service logs and (via diagnostic settings) Log Analytics; set
 persistent and writable (on App Service, under `/home` with
 `WEBSITES_ENABLE_APP_SERVICE_STORAGE=true`).
 
-Packages the backend only. Frontend is deployed separately as static files.
+Packages the backend only. The frontend has its own image (`frontend/Dockerfile`,
+nginx on port 80); `VITE_API_BASE_URL` and `VITE_TURNSTILE_SITE_KEY` are
+compiled in at build time.
+
+## Deployment
+
+Pushes to `main` run `.github/workflows/release.yml`: the full CI, then both
+images are published to GHCR as `ghcr.io/<owner>/<repo>/api` and `/web`
+(tags `sha-<short sha>` and `latest`), then deployed to two Azure App Service
+apps with OIDC sign-in in the `production` environment. Repository variables:
+`VITE_API_BASE_URL`, `VITE_TURNSTILE_SITE_KEY`, `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_API_WEBAPP_NAME`,
+`AZURE_WEB_WEBAPP_NAME`. Without `AZURE_CLIENT_ID` the deploy job is skipped.
+
+Migrations are not applied on deploy: run `alembic upgrade head` against the
+production database before approving a deploy that adds one.
 
 ## Testing
 
