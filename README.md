@@ -132,6 +132,11 @@ apps with OIDC sign-in in the `production` environment. Repository variables:
 `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_API_WEBAPP_NAME`,
 `AZURE_WEB_WEBAPP_NAME`. Without `AZURE_CLIENT_ID` the deploy job is skipped.
 
+GHCR packages are private when first published, and the App Service apps
+pull without registry credentials. After the first publish, make both
+packages public (Package settings > Change visibility); there is no API for
+this. Until then the apps cannot pull the images.
+
 Migrations are not applied on deploy: run `alembic upgrade head` against the
 production database before approving a deploy that adds one.
 
